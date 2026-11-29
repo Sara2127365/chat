@@ -392,7 +392,7 @@ class _ChatScreenState extends State<ChatScreen> {
           onPressed: () {
             _chatBloc.add(
               ChatEvent.initChat(
-                roomId: widget.chatId ?? 'support-53',
+                roomId: widget.chatId ?? '',
                 peerPhone: widget.peerPhone,
               ),
             );

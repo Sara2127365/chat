@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:chat/core/network/api_constants.dart';
 import 'package:chat/core/storage/cache_helper.dart';
@@ -27,18 +28,22 @@ class ChatApiService {
     final url = Uri.parse(
         '${ApiConstants.baseUrl}${ApiConstants.chats}?channel=$channel&unread=$unreadOnly');
 
+    debugPrint('🌐 [API: GET CHATS] Request: $url');
     try {
       final headers = await _getHeaders();
       final response = await _client.get(url, headers: headers);
+      final String bodyString = utf8.decode(response.bodyBytes);
+      debugPrint('🌐 [API: GET CHATS] Status: ${response.statusCode}');
+      debugPrint('🌐 [API: GET CHATS] Response: $bodyString');
 
-      final Map<String, dynamic> data =
-          jsonDecode(utf8.decode(response.bodyBytes));
+      final Map<String, dynamic> data = jsonDecode(bodyString);
 
       if (data['success'] == true && data['data'] is List) {
         return List<Map<String, dynamic>>.from(data['data']);
       }
       return [];
-    } catch (_) {
+    } catch (e) {
+      debugPrint('❌ [API: GET CHATS ERROR]: $e');
       return [];
     }
   }
@@ -59,6 +64,7 @@ class ChatApiService {
       payload['provider_id'] = providerId;
     }
 
+    debugPrint('🌐 [API: OPEN CHAT] Request: $url, payload: $payload');
     try {
       final headers = await _getHeaders();
       final response = await _client.post(
@@ -67,8 +73,10 @@ class ChatApiService {
         body: jsonEncode(payload),
       );
 
-      final Map<String, dynamic> data =
-          jsonDecode(utf8.decode(response.bodyBytes));
+      final String bodyString = utf8.decode(response.bodyBytes);
+      debugPrint('🌐 [API: OPEN CHAT] Response: $bodyString');
+
+      final Map<String, dynamic> data = jsonDecode(bodyString);
 
       if (data['success'] == true && data['data'] != null) {
         final chatData = data['data'] as Map<String, dynamic>;
@@ -77,7 +85,8 @@ class ChatApiService {
             chatData['public_id']?.toString();
       }
       return null;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('❌ [API: OPEN CHAT ERROR]: $e');
       return null;
     }
   }
@@ -89,18 +98,21 @@ class ChatApiService {
     final url = Uri.parse(
         '${ApiConstants.baseUrl}${ApiConstants.chatMessages}?chat_id=$chatId');
 
+    debugPrint('🌐 [API: GET MESSAGES] Request: $url');
     try {
       final headers = await _getHeaders();
       final response = await _client.get(url, headers: headers);
+      final String bodyString = utf8.decode(response.bodyBytes);
+      debugPrint('🌐 [API: GET MESSAGES] Response: $bodyString');
 
-      final Map<String, dynamic> data =
-          jsonDecode(utf8.decode(response.bodyBytes));
+      final Map<String, dynamic> data = jsonDecode(bodyString);
 
       if (data['success'] == true && data['data'] is List) {
         return List<Map<String, dynamic>>.from(data['data']);
       }
       return [];
-    } catch (_) {
+    } catch (e) {
+      debugPrint('❌ [API: GET MESSAGES ERROR]: $e');
       return [];
     }
   }
@@ -115,6 +127,7 @@ class ChatApiService {
     final url =
         Uri.parse('${ApiConstants.baseUrl}${ApiConstants.sendChatMessage}');
 
+    debugPrint('🌐 [API: SEND MESSAGE] Request: $url, chat_id: $chatId, text: $text');
     try {
       final headers = await _getHeaders(isJson: false);
       final response = await _client.post(
@@ -126,10 +139,13 @@ class ChatApiService {
         },
       );
 
-      final Map<String, dynamic> data =
-          jsonDecode(utf8.decode(response.bodyBytes));
+      final String bodyString = utf8.decode(response.bodyBytes);
+      debugPrint('🌐 [API: SEND MESSAGE] Response: $bodyString');
+
+      final Map<String, dynamic> data = jsonDecode(bodyString);
       return data['success'] == true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('❌ [API: SEND MESSAGE ERROR]: $e');
       return false;
     }
   }
