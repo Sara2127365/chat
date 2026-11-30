@@ -20,14 +20,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   StreamSubscription<bool>? _typingSubscription;
   StreamSubscription<bool>? _networkSubscription;
 
+  // Real-time synchronization timer with the live backend server
+  Timer? _serverSyncTimer;
+
   // منع تكرار الرسائل (Message Deduplication)
   final Set<String> _seenMessageIds = {};
   String? _lastSentText;
   DateTime? _lastSentTime;
-
-  // مؤقتات الرد التلقائي ومؤشر الكتابة للطرف الآخر (اكلمه ويرد عليا)
-  Timer? _autoReplyTimer;
-  Timer? _typingTimer;
 
   String? _roomId;
   String? _myPhone;
@@ -51,7 +50,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   // -----------------------------------------------------------------
-  // Initialize Socket & Join Room & Load Real Messages with Day & Hour
+  // Initialize Socket & Join Room & Load Real Messages from Server
   // -----------------------------------------------------------------
   Future<void> _onInitChat(InitChat event, Emitter<ChatState> emit) async {
     emit(const ChatState.loading());
@@ -69,14 +68,21 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
     final hasInternet = await _networkInfo.checkConnection();
 
-    // 2. جلب الرسائل الحقيقية من السيرفر
+    // 2. جلب الرسائل الحقيقية من السيرفر الحي
     final List<ChatMessage> loadedMessages = [];
     if (hasInternet && _roomId != null && _roomId!.isNotEmpty) {
       try {
         final remoteMessages = await _chatApiService.getMessages(_roomId!);
         for (final m in remoteMessages) {
-          final id = m['id']?.toString() ??
-              DateTime.now().millisecondsSinceEpoch.toString();
+          final id = m['id']?.toString() ?? '';
+          if (id.isEmpty) continue;
+
+          // منع التكرار في القائمة الابتدائية
+          if (_seenMessageIds.contains(id) ||
+              loadedMessages.any((msg) => msg.id == id)) {
+            continue;
+          }
+
           final text = m['text']?.toString() ?? m['message']?.toString() ?? '';
           final sender = m['sender']?.toString() ?? '';
           final senderPhone = m['sender_phone']?.toString() ??
@@ -87,23 +93,20 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
               sender == 'client' ||
               (senderPhone.isNotEmpty && senderPhone == _myPhone);
 
-          // تنسيق الوقت باليوم والساعة بدقة
           final formattedTime = DateFormatter.formatDateTime(
             time: m['time'],
             createdAt: m['created_at'],
             date: m['date'],
           );
 
-          if (!_seenMessageIds.contains(id)) {
-            _seenMessageIds.add(id);
-            loadedMessages.add(ChatMessage(
-              id: id,
-              text: text,
-              isMe: isMe,
-              time: formattedTime,
-              isRead: true,
-            ));
-          }
+          _seenMessageIds.add(id);
+          loadedMessages.add(ChatMessage(
+            id: id,
+            text: text,
+            isMe: isMe,
+            time: formattedTime,
+            isRead: true,
+          ));
         }
       } catch (e) {
         debugPrint('[ChatBloc] Error fetching messages: $e');
@@ -130,6 +133,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     if (_roomId != null && _roomId!.isNotEmpty) {
       _socketService.joinRoom(_roomId!, userId: _myPhone);
     }
+
+    // تفعيل المزامنة اللحظية الحقيقية مع السيرفر كل 3 ثوانٍ
+    _startServerSyncTimer();
+  }
+
+  void _startServerSyncTimer() {
+    _serverSyncTimer?.cancel();
+    _serverSyncTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (state is LoadedStateChat && (state as LoadedStateChat).hasInternet) {
+        _syncRemoteMessages();
+      }
+    });
   }
 
   void _listenToSocketEvents() {
@@ -153,7 +168,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           sender == 'client' ||
           (senderPhone.isNotEmpty && senderPhone == _myPhone);
 
-      // تنسيق الوقت باليوم والساعة
       final formattedTime = DateFormatter.formatDateTime(
         time: data['time'],
         createdAt: data['createdAt'] ?? data['created_at'],
@@ -176,7 +190,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   // -----------------------------------------------------------------
-  // Send Message & Auto-Reply with Typing (اكلمه ويرد عليا)
+  // Send Message - Real Live Request Only (No Mock Data)
   // -----------------------------------------------------------------
   Future<void> _onSendMessage(
     SendMessage event,
@@ -185,7 +199,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     final text = event.text.trim();
     if (text.isEmpty) return;
 
-    // منع تكرار إرسال نفس الرسالة في أقل من 1.5 ثانية (Duplicate Send Prevention)
+    // 1. منع إرسال نفس الرسالة مكررة في أقل من 1.5 ثانية (Duplicate Send Debounce)
     final now = DateTime.now();
     if (_lastSentText == text &&
         _lastSentTime != null &&
@@ -204,7 +218,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       if (_seenMessageIds.contains(messageId)) return;
       _seenMessageIds.add(messageId);
 
-      // الوقت باليوم والساعة للرسالة الجديدة الحالية
       final formattedTime = DateFormatter.formatDateTime();
 
       final newMessage = ChatMessage(
@@ -220,7 +233,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
       emit(currentState.copyWith(messages: updatedMessages));
 
-      // 1. إرسال عبر السوكت
+      // 2. إرسال عبر السوكت
       if (_roomId != null && _roomId!.isNotEmpty) {
         _socketService.sendMessage(
           roomId: _roomId!,
@@ -230,56 +243,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         );
         _socketService.emitTyping(roomId: _roomId!, isTyping: false);
 
-        // 2. إرسال للـ API لحفظها في السيرفر
-        _chatApiService.sendMessage(chatId: _roomId!, text: text);
+        // 3. إرسال فوري إلى الـ REST API الحقيقي للسيرفر
+        await _chatApiService.sendMessage(chatId: _roomId!, text: text);
+
+        // 4. مزامنة فورية للرسائل من السيرفر
+        _syncRemoteMessages();
       }
-
-      // 3. محاكاة رد الدعم الفني اللحظي مع مؤشر الكتابة (اكلمه ويرد عليا)
-      _scheduleAutoReply(text);
     }
   }
 
-  void _scheduleAutoReply(String userMessage) {
-    _autoReplyTimer?.cancel();
-    _typingTimer?.cancel();
-
-    // بعد 800 ميلي ثانية يظهر مؤشر "الطرف الآخر يكتب..."
-    _typingTimer = Timer(const Duration(milliseconds: 800), () {
-      add(const ChatEvent.typingReceived(isTyping: true));
-    });
-
-    // بعد 2.2 ثانية يتوقف المؤشر وتصل رسالة الرد الحية
-    _autoReplyTimer = Timer(const Duration(milliseconds: 2200), () {
-      add(const ChatEvent.typingReceived(isTyping: false));
-
-      final replyText = _generateSmartReply(userMessage);
-      final replyId = 'reply_${DateTime.now().millisecondsSinceEpoch}';
-
-      final replyMsg = ChatMessage(
-        id: replyId,
-        text: replyText,
-        isMe: false,
-        time: DateFormatter.formatDateTime(),
-        isRead: true,
-      );
-
-      add(ChatEvent.receiveMessage(message: replyMsg));
-    });
-  }
-
-  String _generateSmartReply(String text) {
-    final lower = text.trim().toLowerCase();
-    if (lower.contains('سلام') || lower.contains('مرحبا') || lower.contains('الو') || lower.contains('هلا')) {
-      return 'وعليكم السلام ورحمة الله وبركاته، أهلاً بك في رفيق! كيف يمكننا مساعدتك اليوم؟';
-    } else if (lower.contains('سعر') || lower.contains('بكام') || lower.contains('تكلفة') || lower.contains('فلوس')) {
-      return 'الأسعار تعتمد على نوع الخدمة ومزودها، يمكنك تحديد الخدمة المطلوبة وسنوافيك بالتفاصيل فوراً.';
-    } else if (lower.contains('شكرا') || lower.contains('تمام') || lower.contains('تسلم') || lower.contains('شكراً')) {
-      return 'العفو، نحن دائماً في خدمتك! هل تحتاج مساعدة في أي استفسار آخر؟ 👍';
-    } else {
-      return 'أهلاً بك! تم استلام رسالتك: "$text"، وفريق خدمة العملاء جاهز لمتابعة طلبك.';
-    }
-  }
-
+  // -----------------------------------------------------------------
+  // Receive Message with Rock-solid Deduplication
+  // -----------------------------------------------------------------
   void _onReceiveMessage(
     ReceiveMessage event,
     Emitter<ChatState> emit,
@@ -287,16 +262,50 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     if (state is LoadedStateChat) {
       final currentState = state as LoadedStateChat;
 
-      // منع تكرار أي رسالة مكررة (Duplicate Receive Prevention)
-      if (_seenMessageIds.contains(event.message.id)) {
-        debugPrint('[ChatBloc] Duplicate message ignored: ${event.message.id}');
+      // أ) التحقق مما إذا كان معرّف الرسالة موجوداً بالفعل في القائمة أو تم معالجته
+      if (_seenMessageIds.contains(event.message.id) ||
+          currentState.messages.any((m) => m.id == event.message.id)) {
+        return;
+      }
+
+      final updatedMessages = List<ChatMessage>.from(currentState.messages);
+
+      // ب) إذا كانت الرسالة مرسلة مني (أُرسلت محلياً بمُعرف مؤقت msg_ ونفس النص):
+      // نقوم بتحديث الرسالة المؤقتة بمعرف السيرفر الحقيقي وتوقيته دون تكرارها نهائياً!
+      if (event.message.isMe) {
+        final pendingIndex = updatedMessages.indexWhere(
+          (m) =>
+              m.isMe &&
+              m.id.startsWith('msg_') &&
+              m.text.trim() == event.message.text.trim(),
+        );
+
+        if (pendingIndex != -1) {
+          _seenMessageIds.add(event.message.id);
+          updatedMessages[pendingIndex] = event.message;
+          emit(currentState.copyWith(
+            messages: updatedMessages,
+            isOtherTyping: false,
+          ));
+          return;
+        }
+      }
+
+      // ج) فحص إضافي: منع تكرار أي رسالة لها نفس النص تماماً إذا كانت مكررة
+      final isExactDuplicate = updatedMessages.any(
+        (m) =>
+            m.isMe == event.message.isMe &&
+            m.text.trim() == event.message.text.trim() &&
+            (m.id == event.message.id ||
+                (m.id.startsWith('msg_') && event.message.isMe)),
+      );
+
+      if (isExactDuplicate) {
         return;
       }
 
       _seenMessageIds.add(event.message.id);
-
-      final updatedMessages = List<ChatMessage>.from(currentState.messages)
-        ..add(event.message);
+      updatedMessages.add(event.message);
 
       emit(currentState.copyWith(
         messages: updatedMessages,
@@ -353,7 +362,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       ));
 
       if (event.hasInternet) {
-        debugPrint('[ChatBloc] Internet restored! Reconnecting socket & syncing messages.');
+        debugPrint('[ChatBloc] Internet restored! Reconnecting socket & syncing real server messages.');
         final token = await CacheHelper.getToken();
         _socketService.initSocket(token: token);
         if (_roomId != null && _roomId!.isNotEmpty) {
@@ -366,6 +375,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
+  // -----------------------------------------------------------------
+  // Sync Real Messages from Server API
+  // -----------------------------------------------------------------
   Future<void> _syncRemoteMessages() async {
     if (_roomId == null || _roomId!.isEmpty) return;
     try {
@@ -375,7 +387,14 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         if (id.isNotEmpty && !_seenMessageIds.contains(id)) {
           final text = m['text']?.toString() ?? m['message']?.toString() ?? '';
           final sender = m['sender']?.toString() ?? '';
-          final isMe = sender == 'user' || sender == 'client';
+          final senderPhone = m['sender_phone']?.toString() ??
+              m['senderPhone']?.toString() ??
+              '';
+
+          final isMe = sender == 'user' ||
+              sender == 'client' ||
+              (senderPhone.isNotEmpty && senderPhone == _myPhone);
+
           final formattedTime = DateFormatter.formatDateTime(
             time: m['time'],
             createdAt: m['created_at'],
@@ -400,8 +419,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     DisposeChat event,
     Emitter<ChatState> emit,
   ) {
-    _autoReplyTimer?.cancel();
-    _typingTimer?.cancel();
+    _serverSyncTimer?.cancel();
     if (_roomId != null && _roomId!.isNotEmpty) {
       _socketService.leaveRoom(_roomId!);
     }
@@ -422,8 +440,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
   @override
   Future<void> close() {
-    _autoReplyTimer?.cancel();
-    _typingTimer?.cancel();
+    _serverSyncTimer?.cancel();
     if (_roomId != null && _roomId!.isNotEmpty) {
       _socketService.leaveRoom(_roomId!);
     }

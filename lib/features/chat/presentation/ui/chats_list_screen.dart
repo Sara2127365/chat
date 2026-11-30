@@ -38,6 +38,7 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
 
       for (final item in data) {
         final id = item['id']?.toString() ?? '';
+        if (id.isEmpty || loaded.any((c) => c.id == id)) continue;
         final name = item['name']?.toString() ??
             item['tag']?.toString() ??
             item['category']?.toString() ??

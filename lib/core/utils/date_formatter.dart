@@ -24,70 +24,84 @@ class DateFormatter {
     'ديسمبر',
   ];
 
-  /// تنسيق الوقت والتاريخ باليوم والساعة بدقة وبدون أي تقديم أو تأخير زمني
+  /// تنسيق الوقت والتاريخ باليوم والساعة بالتوقيت المحلي الفعلي (تحويل توقيت السيرفر UTC إلى Local)
   static String formatDateTime({dynamic time, dynamic date, dynamic createdAt}) {
-    final rawTime = time?.toString().trim() ?? '';
+    DateTime? localDateTime;
 
-    // 1. تحديد اسم اليوم (اليوم، أمس، اسم اليوم)
-    String dayLabel = 'اليوم';
+    // 1. فحص حقل createdAt أو date إن وجد (مثل ISO string بتوقيت UTC)
     final dateString = createdAt?.toString() ?? date?.toString();
     if (dateString != null && dateString.isNotEmpty) {
       try {
-        final parsedDate = DateTime.tryParse(dateString);
-        if (parsedDate != null) {
-          final now = DateTime.now();
-          final isToday = parsedDate.year == now.year &&
-              parsedDate.month == now.month &&
-              parsedDate.day == now.day;
-          final isYesterday = parsedDate.year == now.year &&
-              parsedDate.month == now.month &&
-              parsedDate.day == now.day - 1;
-
-          if (isToday) {
-            dayLabel = 'اليوم';
-          } else if (isYesterday) {
-            dayLabel = 'أمس';
-          } else if (now.difference(parsedDate).inDays < 7) {
-            dayLabel = _arabicDays[parsedDate.weekday - 1];
-          } else {
-            dayLabel = '${parsedDate.day} ${_arabicMonths[parsedDate.month - 1]}';
-          }
+        final parsed = DateTime.tryParse(dateString);
+        if (parsed != null) {
+          localDateTime = parsed.toLocal();
         }
       } catch (_) {}
     }
 
-    // 2. إذا كان الـ API يرسل الوقت جاهزاً (مثال: "11:57 AM" أو "12:14 PM")
-    // نحافظ على الوقت الحقيقي القادم من الـ API بالساعة والدقيقة تماماً دون تعديل الساعة
-    if (rawTime.isNotEmpty) {
-      final convertedTime = _convertAmPm(rawTime);
-      if (convertedTime.contains('اليوم') ||
-          convertedTime.contains('أمس') ||
-          _arabicDays.any((d) => convertedTime.contains(d))) {
-        return convertedTime;
-      }
-      return '$dayLabel $convertedTime';
+    final rawTime = time?.toString().trim() ?? '';
+
+    // 2. إذا كان وقت السيرفر بنص مثل "11:48 AM":
+    // سيرفر الـ API يعمل بتوقيت UTC العالمي، فنحوله للتوقيت المحلي للجهاز (+2 ساعات)
+    if (localDateTime == null && rawTime.isNotEmpty) {
+      localDateTime = _parseServerUtcTimeToLocal(rawTime);
     }
 
-    // 3. للرسائل الجديدة المرسلة حالياً: نأخذ وقت الجهاز الحقيقي اللحظي
+    // 3. للرسائل اللحظية الجديدة: نأخذ الوقت الفعلي للجهاز
+    localDateTime ??= DateTime.now();
+
+    // 4. تحديد اسم اليوم (اليوم، أمس، أو اسم اليوم)
     final now = DateTime.now();
-    final hour = now.hour == 0 ? 12 : (now.hour > 12 ? now.hour - 12 : now.hour);
-    final minute = now.minute.toString().padLeft(2, '0');
-    final period = now.hour >= 12 ? 'م' : 'ص';
-    return '$dayLabel $hour:$minute $period';
+    final isToday = localDateTime.year == now.year &&
+        localDateTime.month == now.month &&
+        localDateTime.day == now.day;
+    final isYesterday = localDateTime.year == now.year &&
+        localDateTime.month == now.month &&
+        localDateTime.day == now.day - 1;
+
+    String dayLabel;
+    if (isToday) {
+      dayLabel = 'اليوم';
+    } else if (isYesterday) {
+      dayLabel = 'أمس';
+    } else if (now.difference(localDateTime).inDays < 7) {
+      dayLabel = _arabicDays[localDateTime.weekday - 1];
+    } else {
+      dayLabel = '${localDateTime.day} ${_arabicMonths[localDateTime.month - 1]}';
+    }
+
+    final int rawHour = localDateTime.hour;
+    final int hour = rawHour == 0 ? 12 : (rawHour > 12 ? rawHour - 12 : rawHour);
+    final String formattedHour = hour.toString().padLeft(2, '0');
+    final String formattedMinute = localDateTime.minute.toString().padLeft(2, '0');
+    final String period = rawHour >= 12 ? 'م' : 'ص';
+
+    return '$dayLabel $formattedHour:$formattedMinute $period';
   }
 
-  /// تحويل AM/PM إلى ص/م
-  static String _convertAmPm(String timeStr) {
-    var result = timeStr.trim();
-    if (result.contains('AM')) {
-      result = result.replaceAll('AM', 'ص').trim();
-    } else if (result.contains('PM')) {
-      result = result.replaceAll('PM', 'م').trim();
-    } else if (result.contains('am')) {
-      result = result.replaceAll('am', 'ص').trim();
-    } else if (result.contains('pm')) {
-      result = result.replaceAll('pm', 'م').trim();
-    }
-    return result;
+  /// تحويل وقت السيرفر العالمي (UTC) إلى التوقيت المحلي الفعلي للجهاز
+  static DateTime? _parseServerUtcTimeToLocal(String rawTime) {
+    try {
+      final clean = rawTime.trim().toUpperCase();
+      final isPm = clean.contains('PM') || clean.contains('م');
+      final isAm = clean.contains('AM') || clean.contains('ص');
+
+      final timePart = clean.replaceAll(RegExp(r'[^\d:]'), '').trim();
+      final parts = timePart.split(':');
+      if (parts.length >= 2) {
+        var hour = int.parse(parts[0]);
+        final minute = int.parse(parts[1]);
+
+        if (isPm && hour < 12) hour += 12;
+        if (isAm && hour == 12) hour = 0;
+
+        final now = DateTime.now();
+        // السيرفر يخزن الأوقات بـ UTC (غرينتش):
+        final utcDateTime = DateTime.utc(now.year, now.month, now.day, hour, minute);
+        // تحويله للتوقيت المحلي للجهاز (مثلاً إضافة ساعتين في مصر):
+        return utcDateTime.toLocal();
+      }
+    } catch (_) {}
+    return null;
   }
 }
