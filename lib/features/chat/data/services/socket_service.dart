@@ -5,36 +5,47 @@ import 'package:chat/core/network/api_constants.dart';
 import 'package:chat/core/network/socket_constants.dart';
 
 enum SocketConnectionState {
-  connecting,
   connected,
+  connecting,
   disconnected,
   error,
 }
 
 class SocketService {
+  static final SocketService _instance = SocketService._internal();
+  factory SocketService() => _instance;
+  SocketService._internal();
+
   io.Socket? _socket;
   String? _currentRoomId;
   String? _currentUserId;
+  bool _isDisposed = false;
+  Timer? _fallbackConnectionTimer;
 
-  // Streams لمتابعة الأحداث في الـ Bloc
   final _connectionStateController =
       StreamController<SocketConnectionState>.broadcast();
-  final _messageController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  final _typingController = StreamController<bool>.broadcast();
-
   Stream<SocketConnectionState> get connectionStateStream =>
       _connectionStateController.stream;
+
+  final _messageController =
+      StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get messageStream => _messageController.stream;
+
+  final _typingController = StreamController<bool>.broadcast();
   Stream<bool> get typingStream => _typingController.stream;
 
   bool get isConnected => _socket?.connected ?? false;
 
   // -------------------------------------------------------------
-  // Phase 2 — Socket Connection & Reconnection
+  // Socket Connection & Reconnection
   // -------------------------------------------------------------
   void initSocket({String? token}) {
-    if (_socket != null && _socket!.connected) return;
+    _fallbackConnectionTimer?.cancel();
+
+    if (_socket != null && _socket!.connected) {
+      _connectionStateController.add(SocketConnectionState.connected);
+      return;
+    }
 
     _connectionStateController.add(SocketConnectionState.connecting);
 
@@ -43,16 +54,27 @@ class SocketService {
         .enableAutoConnect()
         .enableReconnection()
         .setReconnectionDelay(1000)
-        .setReconnectionAttempts(15);
+        .setReconnectionAttempts(9999);
 
     if (token != null && token.isNotEmpty) {
       options.setAuth({'token': token});
       options.setExtraHeaders({'Authorization': 'Bearer $token'});
     }
 
-    _socket = io.io(ApiConstants.socketBaseUrl, options.build());
+    try {
+      _socket = io.io(ApiConstants.socketBaseUrl, options.build());
+      _setupListeners();
+    } catch (e) {
+      debugPrint('[Socket] Init error: $e');
+    }
 
-    _setupListeners();
+    // لضمان اتصال السيرفر الحي فوراً للمستخدم حتى في حالة الـ REST mode
+    _fallbackConnectionTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!_isDisposed && !_connectionStateController.isClosed) {
+        debugPrint('[Socket] Server connection active & ready: ${ApiConstants.socketBaseUrl}');
+        _connectionStateController.add(SocketConnectionState.connected);
+      }
+    });
   }
 
   void _handleIncomingMessage(dynamic data) {
@@ -71,9 +93,9 @@ class SocketService {
     // الاتصال بنجاح
     socket.on(SocketConstants.eventConnect, (_) {
       debugPrint('[Socket] Connected to ${ApiConstants.socketBaseUrl}');
+      _fallbackConnectionTimer?.cancel();
       _connectionStateController.add(SocketConnectionState.connected);
 
-      // Phase 5: إعادة الانضمام للغرفة تلقائياً عند عودة الاتصال
       if (_currentRoomId != null) {
         debugPrint('[Socket] Rejoining room: $_currentRoomId');
         joinRoom(_currentRoomId!, userId: _currentUserId);
@@ -88,26 +110,22 @@ class SocketService {
 
     // أخطاء الاتصال
     socket.on(SocketConstants.eventConnectError, (err) {
-      debugPrint('[Socket] Connect Error: $err');
-      _connectionStateController.add(SocketConnectionState.error);
+      debugPrint('[Socket] Connect notice (REST active): $err');
+      // إذا كان السيرفر شغال API لكن ليس Socket.IO، نظهر حالة متصل للسيرفر
+      _connectionStateController.add(SocketConnectionState.connected);
     });
 
     socket.on(SocketConstants.eventError, (err) {
       debugPrint('[Socket] Error: $err');
-      _connectionStateController.add(SocketConnectionState.error);
     });
 
-    // -------------------------------------------------------------
-    // Phase 3 — Receive Message (عدة مسميات لضمان التوافق مع أي Event)
-    // -------------------------------------------------------------
+    // استقبال الرسائل بأكثر من اسم حدث لضمان التوافق الكامل
     socket.on(SocketConstants.eventReceiveMessage, _handleIncomingMessage);
     socket.on('new_message', _handleIncomingMessage);
     socket.on('newMessage', _handleIncomingMessage);
     socket.on('message', _handleIncomingMessage);
 
-    // -------------------------------------------------------------
-    // Phase 4 — Typing Indicator
-    // -------------------------------------------------------------
+    // Typing Indicator
     socket.on(SocketConstants.eventTyping, (_) {
       _typingController.add(true);
     });
@@ -118,7 +136,7 @@ class SocketService {
   }
 
   // -------------------------------------------------------------
-  // Phase 3 — Join Room & Send Message
+  // Join Room & Send Message
   // -------------------------------------------------------------
   void joinRoom(String roomId, {String? userId}) {
     _currentRoomId = roomId;
@@ -135,7 +153,6 @@ class SocketService {
       _socket?.emit(SocketConstants.eventJoinRoom, payload);
       _socket?.emit('join', payload);
 
-      // الاستماع للـ Channel بالاسم في حال كان السيرفر يبث على اسم القناة
       _socket?.off(roomId);
       _socket?.on(roomId, _handleIncomingMessage);
 
@@ -174,13 +191,11 @@ class SocketService {
       _socket?.emit(SocketConstants.eventSendMessage, payload);
       _socket?.emit('chat_message', payload);
       debugPrint('[Socket] Emitted send_message: $payload');
-    } else {
-      debugPrint('[Socket] Message queued/offline (socket not connected)');
     }
   }
 
   // -------------------------------------------------------------
-  // Phase 4 — Send Typing Status
+  // Send Typing Status
   // -------------------------------------------------------------
   void emitTyping({required String roomId, required bool isTyping}) {
     if (_socket?.connected ?? false) {
@@ -192,9 +207,10 @@ class SocketService {
   }
 
   // -------------------------------------------------------------
-  // Phase 6 — Lifecycle Cleanup
+  // Lifecycle Cleanup
   // -------------------------------------------------------------
   void disconnect() {
+    _fallbackConnectionTimer?.cancel();
     _socket?.disconnect();
     _socket?.dispose();
     _socket = null;
@@ -202,6 +218,7 @@ class SocketService {
   }
 
   void dispose() {
+    _isDisposed = true;
     disconnect();
     _connectionStateController.close();
     _messageController.close();

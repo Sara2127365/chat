@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:chat/core/storage/cache_helper.dart';
 import 'package:chat/features/auth/presentation/ui/screens/login/login_screen.dart';
-import 'package:chat/features/chat/presentation/ui/chats_list_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,7 +21,7 @@ class ChatApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF299BF5)),
         useMaterial3: true,
       ),
-      home: isLoggedIn ? const ChatsListScreen() : const LoginScreen(),
+      home: LoginScreen(),
     );
   }
 }

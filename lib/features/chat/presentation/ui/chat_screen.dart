@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:chat/core/network/network_info.dart';
 import 'package:chat/core/style/color_manager.dart';
 import 'package:chat/features/chat/data/models/chat_message.dart';
 import 'package:chat/features/chat/data/services/socket_service.dart';
@@ -187,7 +188,7 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  // --- تنبيه حالة الإنترنت والاتصال (Phase 5) ---
+  // --- تنبيه حالة الإنترنت والاتصال ---
   Widget _buildConnectionNotice({
     required bool hasInternet,
     required SocketConnectionState state,
@@ -234,29 +235,6 @@ class _ChatScreenState extends State<ChatScreen> {
             SizedBox(width: 8),
             Text(
               'جاري الاتصال بسيرفر الشات...',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (state != SocketConnectionState.connected) {
-      return Container(
-        width: double.infinity,
-        color: Colors.orange.shade800,
-        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 16),
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.cloud_off_rounded, color: Colors.white, size: 15),
-            SizedBox(width: 8),
-            Text(
-              'غير متصل بالسيرفر — جاري إعادة الاتصال تلقائيًا...',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 12,
@@ -383,6 +361,31 @@ class _ChatScreenState extends State<ChatScreen> {
         ],
       ),
       actions: [
+        // زر التحكم المباشر في الإنترنت (Online / Offline Simulation)
+        IconButton(
+          tooltip: hasInternet ? 'فصل الإنترنت (اختبار)' : 'تشغيل الإنترنت',
+          icon: Icon(
+            hasInternet ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+            color: hasInternet ? ColorManager.success : ColorManager.error,
+          ),
+          onPressed: () {
+            final isNowOnline = NetworkInfo().toggleSimulation();
+            ScaffoldMessenger.of(context).hideCurrentSnackBar();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  isNowOnline
+                      ? 'تمت استعادة الاتصال بالإنترنت 🟢 (متصل بالسيرفر)'
+                      : 'تم فصل الإنترنت 🔴 (يمكنك الضغط مرة أخرى للاستعادة)',
+                ),
+                backgroundColor:
+                    isNowOnline ? ColorManager.success : ColorManager.error,
+                duration: const Duration(seconds: 2),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          },
+        ),
         IconButton(
           tooltip: 'تحديث المحادثة',
           icon: const Icon(

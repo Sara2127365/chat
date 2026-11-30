@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:chat/core/style/color_manager.dart';
+import 'package:chat/core/utils/date_formatter.dart';
 import 'package:chat/features/auth/data/services/auth_service.dart';
 import 'package:chat/features/auth/presentation/ui/screens/login/login_screen.dart';
 import 'package:chat/features/chat/data/models/chat_item.dart';
@@ -42,7 +43,10 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
             item['category']?.toString() ??
             'محادثة رفيق';
         final lastMsg = item['last_message']?.toString() ?? '';
-        final time = item['time']?.toString() ?? '';
+        final time = DateFormatter.formatDateTime(
+          time: item['time'],
+          createdAt: item['updated_at'],
+        );
         final unread = (item['unread_count'] as num?)?.toInt() ?? 0;
         final socketChannel = item['socket_channel']?.toString();
         final channel = item['channel']?.toString();
