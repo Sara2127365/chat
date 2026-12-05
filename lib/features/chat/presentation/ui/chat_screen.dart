@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:chat/core/di/service_locator.dart';
 import 'package:chat/core/network/network_info.dart';
 import 'package:chat/core/style/color_manager.dart';
 import 'package:chat/features/chat/data/models/chat_message.dart';
-import 'package:chat/features/chat/data/services/socket_service.dart';
 import '../bloc/chat_bloc.dart';
 import '../bloc/chat_event.dart';
 import '../bloc/chat_state.dart';
@@ -16,6 +16,8 @@ class ChatScreen extends StatefulWidget {
   final String peerName;
   final String peerPhone;
   final String? myPhone;
+  final String? socketChannel;
+  final bool isAiChat;
 
   const ChatScreen({
     super.key,
@@ -23,6 +25,8 @@ class ChatScreen extends StatefulWidget {
     this.peerName = 'خدمة العملاء',
     this.peerPhone = '',
     this.myPhone,
+    this.socketChannel,
+    this.isAiChat = false,
   });
 
   @override
@@ -34,39 +38,70 @@ class _ChatScreenState extends State<ChatScreen> {
   final ScrollController _scrollController = ScrollController();
   late final ChatBloc _chatBloc;
   Timer? _typingDebounceTimer;
+  Timer? _typingHeartbeatTimer;
+  bool _isCurrentlyTyping = false;
+  int _lastShownErrorVersion = 0;
 
   @override
   void initState() {
     super.initState();
     final activeChatId = widget.chatId ?? '';
-    _chatBloc = ChatBloc()
+    _chatBloc = sl<ChatBloc>()
       ..add(ChatEvent.initChat(
         roomId: activeChatId,
         peerPhone: widget.peerPhone,
         myPhone: widget.myPhone,
+        socketChannel: widget.socketChannel,
+        isAiChat: widget.isAiChat,
       ));
     _messageController.addListener(_handleTyping);
   }
 
+  void _stopTypingIndicator() {
+    _typingDebounceTimer?.cancel();
+    _typingDebounceTimer = null;
+    _typingHeartbeatTimer?.cancel();
+    _typingHeartbeatTimer = null;
+    if (_isCurrentlyTyping) {
+      _isCurrentlyTyping = false;
+      _chatBloc.add(const ChatEvent.sendTyping(isTyping: false));
+    }
+  }
+
   void _handleTyping() {
+    if (widget.isAiChat) return;
+
     final hasText = _messageController.text.trim().isNotEmpty;
     _typingDebounceTimer?.cancel();
 
     if (hasText) {
-      _chatBloc.add(const ChatEvent.sendTyping(isTyping: true));
+      if (!_isCurrentlyTyping) {
+        _isCurrentlyTyping = true;
+        _chatBloc.add(const ChatEvent.sendTyping(isTyping: true));
+        _typingHeartbeatTimer?.cancel();
+        _typingHeartbeatTimer = Timer.periodic(
+          const Duration(seconds: 3),
+          (_) {
+            if (mounted && _isCurrentlyTyping) {
+              _chatBloc.add(const ChatEvent.sendTyping(isTyping: true));
+            }
+          },
+        );
+      }
+
       _typingDebounceTimer = Timer(const Duration(milliseconds: 1500), () {
         if (mounted) {
-          _chatBloc.add(const ChatEvent.sendTyping(isTyping: false));
+          _stopTypingIndicator();
         }
       });
     } else {
-      _chatBloc.add(const ChatEvent.sendTyping(isTyping: false));
+      _stopTypingIndicator();
     }
   }
 
   @override
   void dispose() {
-    _typingDebounceTimer?.cancel();
+    _stopTypingIndicator();
     _messageController.removeListener(_handleTyping);
     _messageController.dispose();
     _scrollController.dispose();
@@ -90,7 +125,21 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
 
-    _typingDebounceTimer?.cancel();
+    final currentState = _chatBloc.state;
+    if (currentState is LoadedStateChat && !currentState.hasInternet) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('لا يوجد اتصال بالإنترنت على الجهاز'),
+          backgroundColor: ColorManager.error,
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    _stopTypingIndicator();
     _chatBloc.add(ChatEvent.sendMessage(text: text));
     _messageController.clear();
   }
@@ -103,6 +152,19 @@ class _ChatScreenState extends State<ChatScreen> {
         listener: (context, state) {
           if (state is LoadedStateChat) {
             _scrollToBottom();
+            if (state.errorMessage != null &&
+                state.errorVersion != _lastShownErrorVersion) {
+              _lastShownErrorVersion = state.errorVersion;
+              ScaffoldMessenger.of(context).hideCurrentSnackBar();
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(state.errorMessage!),
+                  backgroundColor: ColorManager.error,
+                  behavior: SnackBarBehavior.floating,
+                  duration: const Duration(seconds: 3),
+                ),
+              );
+            }
           } else if (state is FailedStateChat) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
@@ -116,11 +178,9 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (context, state) {
           final isOtherTyping =
               state is LoadedStateChat ? state.isOtherTyping : false;
-          final connectionState = state is LoadedStateChat
-              ? state.connectionState
-              : SocketConnectionState.disconnected;
-          final hasInternet =
-              state is LoadedStateChat ? state.hasInternet : true;
+          final hasInternet = state is LoadedStateChat
+              ? state.hasInternet
+              : sl<NetworkInfo>().hasConnection;
           final messages = state is LoadedStateChat
               ? state.messages
               : <ChatMessage>[];
@@ -132,7 +192,6 @@ class _ChatScreenState extends State<ChatScreen> {
               appBar: _buildAppBar(
                 context,
                 hasInternet: hasInternet,
-                connectionState: connectionState,
                 isOtherTyping: isOtherTyping,
               ),
               body: state is LoadingStateChat
@@ -145,11 +204,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     )
                   : Column(
                       children: [
-                        // Phase 5: تنبيه حالة الإنترنت وحالة الاتصال بالسيرفر
-                        _buildConnectionNotice(
-                          hasInternet: hasInternet,
-                          state: connectionState,
-                        ),
+                        // تنبيه حالة الإنترنت على الجهاز
+                        _buildConnectionNotice(hasInternet: hasInternet),
 
                         // Phase 1 & 3: قائمة الرسائل الحقيقية من السيرفر
                         Expanded(
@@ -177,8 +233,8 @@ class _ChatScreenState extends State<ChatScreen> {
                         if (isOtherTyping)
                           TypingIndicator(userName: widget.peerName),
 
-                        // Phase 3: شريط كتابة وإرسال الرسائل
-                        _buildInputBar(),
+                        // شريط كتابة وإرسال الرسائل
+                        _buildInputBar(hasInternet: hasInternet),
                       ],
                     ),
             ),
@@ -189,10 +245,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   // --- تنبيه حالة الإنترنت والاتصال ---
-  Widget _buildConnectionNotice({
-    required bool hasInternet,
-    required SocketConnectionState state,
-  }) {
+  Widget _buildConnectionNotice({required bool hasInternet}) {
     if (!hasInternet) {
       return Container(
         width: double.infinity,
@@ -216,36 +269,6 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     }
 
-    if (state == SocketConnectionState.connecting) {
-      return Container(
-        width: double.infinity,
-        color: Colors.amber.shade800,
-        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 16),
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: 12,
-              height: 12,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-              ),
-            ),
-            SizedBox(width: 8),
-            Text(
-              'جاري الاتصال بسيرفر الشات...',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
     return const SizedBox.shrink();
   }
 
@@ -253,7 +276,6 @@ class _ChatScreenState extends State<ChatScreen> {
   PreferredSizeWidget _buildAppBar(
     BuildContext context, {
     required bool hasInternet,
-    required SocketConnectionState connectionState,
     required bool isOtherTyping,
   }) {
     Color statusColor;
@@ -266,25 +288,9 @@ class _ChatScreenState extends State<ChatScreen> {
       statusColor = ColorManager.primaryColor;
       statusText = 'يكتب الآن...';
     } else {
-      switch (connectionState) {
-        case SocketConnectionState.connected:
-          statusColor = ColorManager.success;
-          statusText = 'متصل بالسيرفر';
-          break;
-        case SocketConnectionState.connecting:
-          statusColor = Colors.amber.shade800;
-          statusText = 'جاري الاتصال...';
-          break;
-        case SocketConnectionState.error:
-        case SocketConnectionState.disconnected:
-          statusColor = ColorManager.textMuted;
-          statusText = 'غير متصل';
-          break;
-      }
+      statusColor = ColorManager.success;
+      statusText = 'متصل';
     }
-
-    final isFullyOnline =
-        hasInternet && connectionState == SocketConnectionState.connected;
 
     return AppBar(
       elevation: 0.5,
@@ -293,7 +299,7 @@ class _ChatScreenState extends State<ChatScreen> {
       titleSpacing: 0,
       title: Row(
         children: [
-          // صورة المستخدم مع شارة حالة الاتصال
+          // صورة المستخدم مع شارة حالة الاتصال المرتبطة بإنترنت الجهاز
           Stack(
             children: [
               CircleAvatar(
@@ -316,11 +322,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   width: 12,
                   height: 12,
                   decoration: BoxDecoration(
-                    color: isFullyOnline
+                    color: hasInternet
                         ? ColorManager.success
-                        : (hasInternet
-                            ? Colors.amber.shade700
-                            : Colors.red.shade700),
+                        : ColorManager.error,
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 2),
                   ),
@@ -361,22 +365,23 @@ class _ChatScreenState extends State<ChatScreen> {
         ],
       ),
       actions: [
-        // زر التحكم المباشر في الإنترنت (Online / Offline Simulation)
+        // مؤشر حالة إنترنت الجهاز الفعلية (يعيد فحص شبكة الجهاز عند الضغط)
         IconButton(
-          tooltip: hasInternet ? 'فصل الإنترنت (اختبار)' : 'تشغيل الإنترنت',
+          tooltip: hasInternet ? 'الجهاز متصل بالإنترنت' : 'لا يوجد إنترنت على الجهاز',
           icon: Icon(
             hasInternet ? Icons.wifi_rounded : Icons.wifi_off_rounded,
             color: hasInternet ? ColorManager.success : ColorManager.error,
           ),
-          onPressed: () {
-            final isNowOnline = NetworkInfo().toggleSimulation();
+          onPressed: () async {
+            final isNowOnline = await sl<NetworkInfo>().checkConnection();
+            if (!context.mounted) return;
             ScaffoldMessenger.of(context).hideCurrentSnackBar();
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
                   isNowOnline
-                      ? 'تمت استعادة الاتصال بالإنترنت 🟢 (متصل بالسيرفر)'
-                      : 'تم فصل الإنترنت 🔴 (يمكنك الضغط مرة أخرى للاستعادة)',
+                      ? 'الجهاز متصل بالإنترنت 🟢'
+                      : 'لا يوجد اتصال بالإنترنت على الجهاز 🔴',
                 ),
                 backgroundColor:
                     isNowOnline ? ColorManager.success : ColorManager.error,
@@ -386,6 +391,17 @@ class _ChatScreenState extends State<ChatScreen> {
             );
           },
         ),
+        if (widget.isAiChat)
+          IconButton(
+            tooltip: 'مسح المحادثة',
+            icon: const Icon(
+              Icons.delete_outline_rounded,
+              color: ColorManager.textMuted,
+            ),
+            onPressed: () {
+              _chatBloc.add(const ChatEvent.clearAiHistory());
+            },
+          ),
         IconButton(
           tooltip: 'تحديث المحادثة',
           icon: const Icon(
@@ -397,6 +413,9 @@ class _ChatScreenState extends State<ChatScreen> {
               ChatEvent.initChat(
                 roomId: widget.chatId ?? '',
                 peerPhone: widget.peerPhone,
+                myPhone: widget.myPhone,
+                socketChannel: widget.socketChannel,
+                isAiChat: widget.isAiChat,
               ),
             );
           },
@@ -405,8 +424,8 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  // --- شريط الإدخال والزر (Phase 3) ---
-  Widget _buildInputBar() {
+  // --- شريط الإدخال والزر ---
+  Widget _buildInputBar({required bool hasInternet}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
@@ -435,14 +454,16 @@ class _ChatScreenState extends State<ChatScreen> {
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendMessage(),
                   maxLines: null,
-                  decoration: const InputDecoration(
-                    hintText: 'اكتب رسالتك هنا...',
-                    hintStyle: TextStyle(
+                  decoration: InputDecoration(
+                    hintText: hasInternet
+                        ? 'اكتب رسالتك هنا...'
+                        : 'لا يوجد اتصال بالإنترنت...',
+                    hintStyle: const TextStyle(
                       color: ColorManager.textHint,
                       fontSize: 14,
                     ),
                     border: InputBorder.none,
-                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
                   ),
                 ),
               ),
@@ -451,8 +472,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
             // زر الإرسال (Send Button)
             Container(
-              decoration: const BoxDecoration(
-                color: ColorManager.primaryColor,
+              decoration: BoxDecoration(
+                color: hasInternet
+                    ? ColorManager.primaryColor
+                    : ColorManager.textMuted,
                 shape: BoxShape.circle,
               ),
               child: IconButton(

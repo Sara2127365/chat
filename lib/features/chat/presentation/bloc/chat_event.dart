@@ -8,6 +8,8 @@ sealed class ChatEvent {
     required String roomId,
     required String peerPhone,
     String? myPhone,
+    String? socketChannel,
+    bool isAiChat,
   }) = InitChat;
 
   const factory ChatEvent.sendMessage({
@@ -34,6 +36,12 @@ sealed class ChatEvent {
     required bool hasInternet,
   }) = InternetStatusChanged;
 
+  const factory ChatEvent.clearAiHistory() = ClearAiHistory;
+
+  const factory ChatEvent.serverErrorReceived({
+    required String message,
+  }) = ServerErrorReceived;
+
   const factory ChatEvent.disposeChat() = DisposeChat;
 }
 
@@ -41,11 +49,15 @@ class InitChat extends ChatEvent {
   final String roomId;
   final String peerPhone;
   final String? myPhone;
+  final String? socketChannel;
+  final bool isAiChat;
 
   const InitChat({
     required this.roomId,
     required this.peerPhone,
     this.myPhone,
+    this.socketChannel,
+    this.isAiChat = false,
   });
 }
 
@@ -95,6 +107,16 @@ class InternetStatusChanged extends ChatEvent {
   const InternetStatusChanged({
     required this.hasInternet,
   });
+}
+
+class ClearAiHistory extends ChatEvent {
+  const ClearAiHistory();
+}
+
+class ServerErrorReceived extends ChatEvent {
+  final String message;
+
+  const ServerErrorReceived({required this.message});
 }
 
 class DisposeChat extends ChatEvent {

@@ -12,6 +12,8 @@ sealed class ChatState {
     SocketConnectionState connectionState,
     bool hasInternet,
     String? roomId,
+    String? errorMessage,
+    int errorVersion,
   }) = LoadedStateChat;
   const factory ChatState.failure({
     required String message,
@@ -32,6 +34,8 @@ class LoadedStateChat extends ChatState {
   final SocketConnectionState connectionState;
   final bool hasInternet;
   final String? roomId;
+  final String? errorMessage;
+  final int errorVersion;
 
   const LoadedStateChat({
     required this.messages,
@@ -39,10 +43,11 @@ class LoadedStateChat extends ChatState {
     this.connectionState = SocketConnectionState.disconnected,
     this.hasInternet = true,
     this.roomId,
+    this.errorMessage,
+    this.errorVersion = 0,
   });
 
-  bool get isConnected =>
-      hasInternet && connectionState == SocketConnectionState.connected;
+  bool get isConnected => hasInternet;
 
   LoadedStateChat copyWith({
     List<ChatMessage>? messages,
@@ -50,6 +55,8 @@ class LoadedStateChat extends ChatState {
     SocketConnectionState? connectionState,
     bool? hasInternet,
     String? roomId,
+    String? errorMessage,
+    int? errorVersion,
   }) {
     return LoadedStateChat(
       messages: messages ?? this.messages,
@@ -57,6 +64,8 @@ class LoadedStateChat extends ChatState {
       connectionState: connectionState ?? this.connectionState,
       hasInternet: hasInternet ?? this.hasInternet,
       roomId: roomId ?? this.roomId,
+      errorMessage: errorMessage,
+      errorVersion: errorVersion ?? this.errorVersion,
     );
   }
 }

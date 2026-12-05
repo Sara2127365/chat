@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:chat/core/di/service_locator.dart';
 import 'package:chat/core/storage/cache_helper.dart';
 import 'package:chat/features/auth/presentation/ui/screens/login/login_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await setupDependencies();
   final token = await CacheHelper.getToken();
   runApp(ChatApp(isLoggedIn: token != null && token.isNotEmpty));
 }

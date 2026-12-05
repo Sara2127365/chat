@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:chat/core/di/service_locator.dart';
+import 'package:chat/core/network/network_info.dart';
 import 'package:chat/core/style/color_manager.dart';
 import 'package:chat/core/utils/date_formatter.dart';
 import 'package:chat/features/auth/data/services/auth_service.dart';
@@ -16,7 +19,11 @@ class ChatsListScreen extends StatefulWidget {
 
 class _ChatsListScreenState extends State<ChatsListScreen> {
   final TextEditingController _searchController = TextEditingController();
-  final ChatApiService _chatApiService = ChatApiService();
+  final ChatApiService _chatApiService = sl<ChatApiService>();
+  final NetworkInfo _networkInfo = sl<NetworkInfo>();
+
+  StreamSubscription<bool>? _networkSubscription;
+  bool _hasInternet = true;
 
   List<ChatItem> _allChats = [];
   List<ChatItem> _filteredChats = [];
@@ -25,6 +32,17 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
   @override
   void initState() {
     super.initState();
+    _hasInternet = _networkInfo.hasConnection;
+    _networkSubscription =
+        _networkInfo.onConnectivityChanged.listen((hasInternet) {
+      if (!mounted) return;
+      final wasOffline = !_hasInternet;
+      setState(() => _hasInternet = hasInternet);
+      if (hasInternet && wasOffline) {
+        _fetchRealChats();
+      }
+    });
+    _networkInfo.startMonitoring();
     _fetchRealChats();
     _searchController.addListener(_filterChats);
   }
@@ -116,6 +134,8 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
 
   @override
   void dispose() {
+    _networkSubscription?.cancel();
+    _networkInfo.stopMonitoring();
     _searchController.dispose();
     super.dispose();
   }
@@ -132,8 +152,27 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
           ),
         ),
       );
-      if (mounted) _fetchRealChats();
+      if (mounted) {
+        _networkInfo.startMonitoring();
+        _fetchRealChats();
+      }
     }
+  }
+
+  void _openAiChat() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => const ChatScreen(
+          peerName: 'رفيق AI (المساعد الذكي)',
+          isAiChat: true,
+        ),
+      ),
+    ).then((_) {
+      if (mounted) {
+        _networkInfo.startMonitoring();
+      }
+    });
   }
 
   void _onChatTapped(ChatItem chat) {
@@ -144,9 +183,15 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
           chatId: chat.id,
           peerName: chat.name,
           peerPhone: chat.phone,
+          socketChannel: chat.socketChannel,
         ),
       ),
-    ).then((_) => _fetchRealChats()); // إعادة التحديث بعد العودة
+    ).then((_) {
+      if (mounted) {
+        _networkInfo.startMonitoring();
+        _fetchRealChats();
+      }
+    }); // إعادة التحديث والمراقبة بعد العودة
   }
 
   void _onLogout() {
@@ -167,7 +212,7 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
             ),
             onPressed: () async {
               Navigator.pop(context);
-              await AuthService().logout();
+              await sl<AuthService>().logout();
               if (context.mounted) {
                 Navigator.pushReplacement(
                   context,
@@ -214,6 +259,28 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
         ),
         body: Column(
           children: [
+            if (!_hasInternet)
+              Container(
+                width: double.infinity,
+                color: Colors.red.shade800,
+                padding:
+                    const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.wifi_off_rounded, color: Colors.white, size: 15),
+                    SizedBox(width: 8),
+                    Text(
+                      'لا يوجد اتصال بالإنترنت على الجهاز',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             // شريط البحث
             Container(
               color: Colors.white,
@@ -243,6 +310,82 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
             ),
 
             const SizedBox(height: 6),
+
+            // بطاقة محادثة المساعد الذكي (رد فوري من السيرفر)
+            InkWell(
+              onTap: _openAiChat,
+              child: Container(
+                color: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(
+                  children: [
+                    Stack(
+                      children: [
+                        CircleAvatar(
+                          radius: 26,
+                          backgroundColor:
+                              ColorManager.primaryColor.withValues(alpha: 0.15),
+                          child: const Icon(
+                            Icons.smart_toy_rounded,
+                            color: ColorManager.primaryColor,
+                            size: 26,
+                          ),
+                        ),
+                        Positioned(
+                          bottom: 0,
+                          right: 0,
+                          child: Container(
+                            width: 14,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: _hasInternet
+                                  ? ColorManager.success
+                                  : ColorManager.error,
+                              shape: BoxShape.circle,
+                              border:
+                                  Border.all(color: Colors.white, width: 2.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'رفيق AI (المساعد الذكي)',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: ColorManager.textDark,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'رد فوري من السيرفر على رسائلك',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: ColorManager.primaryColor,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: ColorManager.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1, color: Color(0xFFE2E8F0)),
 
             // قائمة المحادثات الحقيقية من السيرفر
             Expanded(
@@ -329,7 +472,9 @@ class _ChatsListScreenState extends State<ChatsListScreen> {
                     width: 14,
                     height: 14,
                     decoration: BoxDecoration(
-                      color: ColorManager.success,
+                      color: _hasInternet
+                          ? ColorManager.success
+                          : ColorManager.error,
                       shape: BoxShape.circle,
                       border: Border.all(color: Colors.white, width: 2.5),
                     ),

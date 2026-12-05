@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:chat/core/di/service_locator.dart';
 import 'package:chat/core/style/color_manager.dart';
 import 'package:chat/core/widgets/app_primary_button.dart';
 import 'package:chat/features/chat/presentation/ui/chats_list_screen.dart';
@@ -28,7 +29,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
-    _authBloc = AuthBloc();
+    _authBloc = sl<AuthBloc>();
   }
 
   @override

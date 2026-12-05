@@ -1,4 +1,5 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:chat/core/di/service_locator.dart';
 import 'package:chat/features/auth/data/services/auth_service.dart';
 import 'auth_event.dart';
 import 'auth_state.dart';
@@ -7,7 +8,8 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
   final AuthService _authService;
 
   AuthBloc({AuthService? authService})
-      : _authService = authService ?? AuthService(),
+      : _authService = authService ??
+            (sl.isRegistered<AuthService>() ? sl<AuthService>() : AuthService()),
         super(const AuthState.initial()) {
     on<LoginRequested>(_onLogin);
   }
